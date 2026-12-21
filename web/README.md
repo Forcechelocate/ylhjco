@@ -1,0 +1,100 @@
+# arrakis web
+
+Dashboards over the market data service's `/ws` (Next.js + TypeScript). The
+WebSocket URL is `MARKETDATA_URL`, read on the server per request, so one build
+serves any host.
+
+```sh
+npm ci
+MARKETDATA_URL=ws://127.0.0.1:50051/ws npm run dev
+npm run typecheck && npm test && npm run build
+```
+
+## Pricing
+
+The Pricing pages (`/pricing`) read the pricing service's `/ws`, at
+`PRICING_URL` (also read per request; default: port 50061 on the page's
+host). One connection serves every pricing page (`app/pricing/layout.tsx`)
+and holds every index for as long as they are open, so the charts, which
+draw from history kept in the browser (one point a second, up to an hour;
+the service sends only the latest value), carry across pages.
+
+Six pages, one question each (all built). The asset in view is
+kept in the URL (`?asset=`) and carried across pages.
+
+| page | question |
+|---|---|
+| Index | What is each asset worth now, and can the price be trusted? (cards; venue × index deviation matrix; per index: index and median, each source vs the index in bps, weights, sources with their books' spread, liquidity and age) |
+| Execution | Where to trade N USD, and at what cost? (the best venue first; each venue's cost vs the index split into venue, half spread, book impact and fee, from full order books swept client-side; cost by order size on a log scale, ending where a book runs out; cumulative depth within 1% stacked by venue) |
+| Derivatives | How far are contracts from spot? (a card per perpetual: mark, premium now, averaged basis, premium sparkline; the selected one's mark as the median of its three candidates on one price line, its contract book, prices and premium vs basis over time) |
+| Spreads | Do cross-venue spreads pay after fees? (the best pair now, net and before fees; a buy-row × sell-column matrix of net bps at the top of book or over the depth notional, fees on or off; a pair and its reverse over time, recorded in the page, with the share of time it paid) |
+| FX | Are the conversion rates and stablecoin pegs steady? (the rates the service converts with: USDC→USDT from the Binance book, USDT→TWD from MAX's, and the USD = USDC peg checked against USD/USDT pairs on one venue; USDT/TWD and USDC vs par over time; USDC/USDT by venue; how each currency reaches USDT and TWD) |
+| Health | Can the prices shown be trusted right now? (a verdict and each index's state; per source, whether it was counted in its index over 5 min, 15 min or 1 h since the visit started; every source with its state, distance from the index, weight, book age, updates a second and resyncs from the market data service, the ones to look at first; the pricing and market data services' `/stats`, read through the web server's `/api/stats/<service>` since they send no CORS headers; this browser's connection) |
+
+Developing against production prices, read-only, through an SSH tunnel:
+
+```sh
+ssh -N -L 50061:127.0.0.1:50061 root@HOST &
+PRICING_URL=ws://127.0.0.1:50061/ws MARKETDATA_URL=wss://md.spicetick.trade/ws npm run dev
+```
+
+Venue colors are fixed per exchange (`dashboards/pricing/pricing.ts`, checked
+for color-blind separation on the panel surface); a source quoted in another
+currency than its index is drawn dashed.
+
+## Performance
+
+Target: `/markets` and `/compare` at 1440×900 with the refresh setting at
+100 ms keep the main thread's long tasks under **50 ms in total in every
+second**, and drop no data on screen.
+
+`npm run perf` (`scripts/perf.mjs`) measures it in headless Chromium driven by
+Playwright, against a running build:
+
+```sh
+npx playwright-core install chromium-headless-shell   # once
+npm run build
+PORT=3100 MARKETDATA_URL=wss://md.spicetick.trade/ws npm start &
+npm run perf -- --base http://localhost:3100            # --cpu 4 for a slower machine
+```
+
+For each page it opens a 1440×900 window with the refresh at 100 ms
+(`--refresh`), waits for the topics and 15 s of warmup (snapshots, kline
+history, first paint), then measures 60 s (`--seconds`):
+
+- **Long tasks**: a `PerformanceObserver` for `longtask` entries (main-thread
+  tasks over 50 ms). Their time is summed per wall-clock second (a task over a
+  second boundary is split); the worst second must stay under `--budget`
+  (50 ms). Also printed: all main-thread work per second (CDP `TaskDuration`),
+  long or not, to show the headroom.
+- **Dropped data**: the client's own counters over the run must not move:
+  `gaps` (a `seq` jump it saw and resubscribed for), `resyncs` (a snapshot the
+  server sent because the page read too slowly) and closed connections.
+- **Screen lag**: each order book and trades panel renders the version of its
+  topic as `data-version`. The probe records when every update arrives; every
+  50 ms it ages the oldest update a panel does not show yet. The newest data
+  must be on screen within the refresh interval + 100 ms (200 ms), so the
+  throttle never holds the last update of a burst back.
+
+It exits 1 when a page misses any of these, or on an uncaught page error.
+`--json` prints the results as JSON. The client is on `window.__arrakis` for
+the probe (and the console).
+
+Results (Apple Silicon, production feed, 2026-12-23, 100–300 updates/s per
+page; each 60 s unless noted):
+
+| page | CPU | long tasks, worst second | main thread busy | gaps / resyncs / disconnects | screen lag max |
+|---|---|---|---|---|---|
+| /markets | ×1 | 0 ms | 108 ms/s | 0 / 0 / 0 | 94 ms |
+| /compare | ×1 | 0 ms | 149 ms/s | 0 / 0 / 0 | 101 ms |
+| /markets | ×4 | 0 ms | 63 ms/s | 0 / 0 / 0 | 95 ms |
+| /compare | ×4 | 0 ms | 61 ms/s | 0 / 0 / 0 | 95 ms |
+| /markets | ×10 (20 s) | 0 ms | 147 ms/s | 0 / 0 / 0 | 92 ms |
+| /compare | ×10 (20 s) | 0 ms | 193 ms/s | 0 / 0 / 0 | 94 ms |
+
+At ×20 `/markets` misses the budget (182 ms in its worst second, after a
+reconnect re-sent every snapshot). Before the fix in `throttle.ts` (timers
+called unbound) the trailing render after a burst threw "Illegal invocation"
+in the browser and never happened, and the throw kept the remaining listeners
+of that frame from hearing about the update: the screen stayed on older data
+until the next update.

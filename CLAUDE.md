@@ -1,0 +1,120 @@
+# arrakis
+
+A Rust rewrite of [bbgo](../bbgo) (Go crypto trading framework). Not a line-by-line port:
+designs follow Rust ecosystem conventions. Read bbgo for domain knowledge (exchange API
+quirks, strategy logic), not for structure.
+
+## Architecture
+
+- **Single-threaded engine.** One event loop owns all state (sessions, balances, open orders,
+  positions, indicators, strategies) and handles `Event`s one at a time. No `Arc<Mutex>`;
+  strategies get `&mut self`.
+- **I/O at the edges.** tokio tasks (websocket streams, REST calls, timers) turn what they
+  receive into `arrakis_types::Event` and send it down one channel. The engine never awaits
+  exchange calls: it emits `Command`s and gets the answer back as `Event::CommandResult`.
+- **Backtest-ready.** The engine reads time from a clock, never `Timestamp::now()`. A backtest
+  swaps the I/O layer for a simulated exchange + historical clock; engine and strategy code
+  stay the same.
+- **Strategies** implement `arrakis_engine::Strategy` (hooks get `&mut self` + `&mut Context`)
+  plus `arrakis_strategy::StrategyFactory`, and register at compile time with
+  `register_strategy!` (`inventory`); their config is a serde struct with `deny_unknown_fields`.
+  No dynamic plugins.
+- **Engine vs runtime.** `Engine` is synchronous and deterministic: `handle(Event)` then
+  `take_commands()`. Test it directly with `ManualClock` (see `crates/arrakis-engine/tests/`).
+  `Runtime` is the tokio wrapper: bootstrap, kline warmup, streams, command execution, shutdown.
+
+## Conventions
+
+- Numbers: `rust_decimal`, wrapped in `Price` / `Quantity` / `Amount` newtypes. Never `f64`
+  for money. Indicators may use `f64` internally.
+- Times: `Timestamp` (i64 ms, UTC).
+- Config: TOML, new format (no bbgo.yaml compatibility).
+- Make invalid states unrepresentable: enums with data over bool flags + optional fields
+  (see `OrderKind`, `MarketType`).
+- Errors: `thiserror` in libraries, `anyhow` only in the binary.
+
+## Crates
+
+| crate | status | purpose |
+|---|---|---|
+| `arrakis-types` | done | domain types, `Event` / `Command` |
+| `arrakis-exchange` | done | `ExchangeApi` trait, `execute`, `EventSink`, `reconnect_loop`; shared `ws` (WsConnection), `http` (HttpClient), `auth` (HMAC) for adapters; `diff_book`: order books from a diff stream + REST snapshots by update id (`DepthSync` per symbol, `DiffBooks` per connection says when to fetch), used by Binance and Backpack |
+| `arrakis-exchange-binance` | spot, margin, USDT-M futures done | Binance spot, cross and isolated margin (account-wide listen key V2; isolated sessions filter by pair), USDT-M perpetuals (one-way mode; split `/public` `/market` `/private` stream hosts); order book depth (diff stream + REST snapshot: `depth.rs` parses and fetches, `arrakis_exchange::diff_book` syncs; spot chains by first id, futures by `pu`); market connections hand over to a new one after 23h (Binance ends them at 24h): 5 s overlap, the new one's messages held then replayed, repeats dropped (books already have the diffs, trades deduplicated by id; `feed.rs` `MarketFeed`), so no resync; 24h tickers (`@ticker`); exchange positions not reported yet |
+| `arrakis-exchange-max` | spot + M wallet done | MAX API v3; order book depth (`book` channel, depth 50; `fi` must be the previous `li` + 1 and the version `v` unchanged, else `Stale` + resubscribe of that market); 24h tickers (`ticker` channel; MAX sends no quote volume or trade count, both 0); private endpoints verified by replay tests only (no MAX key yet) |
+| `arrakis-exchange-bybit` | spot done | Bybit API v5 unified account; linear perpetuals next; private endpoints replay-tested only |
+| `arrakis-exchange-kucoin` | spot done | KuCoin classic spot API; fees on fills not yet fetched; private endpoints replay-tested only |
+| `arrakis-exchange-okx` | spot + cross margin done | OKX API v5; algo orders and USDT swaps next; private endpoints replay-tested only |
+| `arrakis-exchange-bitget` | spot done | Bitget API v2; market buys need a quote-quantity order kind; private endpoints replay-tested only |
+| `arrakis-exchange-backpack` | spot done | Backpack, ED25519 signing; order books (`depth.<symbol>` diffs + `GET /api/v1/depth`, Binance-style ids, `diff_book`) and 24h tickers (`ticker.<symbol>`); stream times are microseconds; numeric client ids mapped by hash; private reads verified live (balances, open orders, cancel rejection, user stream auth); orders not yet placed live |
+| `arrakis-exchange-bitfinex` | spot done | Bitfinex API v2 exchange wallet; integer client ids mapped by hash; order books (`book` channel, P0, 250 levels, CRC32 checksum of the top 25 per update, numbers printed as JavaScript does (`js_number`); mismatch -> `Stale` + resubscribe of that channel; top of book and depth share one channel) and 24h tickers (open = last - change, no quote volume); intervals without trades (Bitfinex sends no candle) filled with flat zero-volume candles, in the stream and REST; `conf` flags add checksums and message timestamps; deployed in marketdata (USDT and USD majors, USDT/USD); its USD books stay out of the pricing indexes (Bitfinex USD trades ~14 bps below USDC); private reads verified live |
+| `arrakis-exchange-coinbase` | spot done | Coinbase Exchange API; klines aggregated from matches; UUID client ids derived from ours; private endpoints replay-tested only |
+| `arrakis-exchange-kraken` | spot public market data done | Kraken REST + WebSocket v2: `AssetPairs?assetVersion=1` names (`BTC/USD`, symbol `BTCUSD`), OHLC (latest 720 only), trades, 24h tickers (open = last - change), order books subscribed and kept locally to depth 1000 (Kraken's most; 100 spans only ~0.1% of BTC/USD) and verified by CRC32 checksum (`book.rs`; mismatch -> `Stale` + resubscribe); WS decimals read from JSON number text (`model::decimal`). Trading not implemented (`Unsupported`); the binary allows it for `marketdata` only |
+| `arrakis-testkit` | done | test-only replay server for bbgo-format HTTP recordings |
+| `arrakis-marketdata` | klines + order books done | market data core, sync and I/O-free: `Topic` = venue (exchange, product, network) + channel, with a text form (`binance:spot:kline:BTCUSDT:1m`, `…:trade:BTCUSDT`, `…:ticker:BTCUSDT`, `FromStr`); `KLineSeries` keeps closed klines in order, holds later ones while a gap is backfilled; `OrderBook` is built from adapter-checked `BookUpdate`s (snapshot, delta, stale) and readable only while in sync. The engine owns one `MarketData`; strategies read it via `ctx.klines()` / `ctx.order_book()` |
+| `arrakis-marketdata-proto` | done | protobuf schema (`proto/arrakis/marketdata/v1/marketdata.proto`) + tonic stubs, compiled by `build.rs` with protox (no `protoc`); conversions to/from arrakis types (decimals as strings) |
+| `arrakis-marketdata-service` | gRPC + WebSocket done | `MarketDataService`: sources (type-erased `ExchangeApi`) stream into one hub task that owns `MarketData` (same single-writer model as the engine) and fans out per topic over bounded `broadcast` channels. Per topic: snapshot, then updates with `seq` + 1; a lagging subscriber is resubscribed (fresh snapshot), never waited for (`subscriptions.rs`, shared by both transports). Kline topics warm up from REST and backfill gaps; the forming candle is published too (`closed` false, kept on the channel, not in the series) and ends kline snapshots. Trade topics keep the newest `trade_history` trades for snapshots; ticker topics (`Subscription::Ticker`, rolling 24h, Binance, Kraken, MAX, Backpack and Bitfinex; other adapters refuse it in the default `check_subscription`) keep the last one. Book tickers are not published. One axum server: gRPC (HTTP/2), `/ws` (JSON; protocol in `ws.rs` docs; each update JSON-encoded once, cached on the `Published`), `/healthz`, `/stats` (JSON health counters kept by the hub, `stats.rs`: per source market stream connects/disconnects, per topic updates, last update, book gaps and drops). `client.rs`: a Rust gRPC client (`run_feed`): one `Subscribe` stream turned into `FeedEvent`s in arrakis types, `seq` checked per topic (`SeqCheck`; `book_stale` may start a topic, it is a stale book's snapshot), reconnect with backoff and `Disconnected` on loss; used by the pricing server. Next: strategies subscribing through it (local or remote) |
+| `arrakis-pricing` | done | pricing core, sync and I/O-free like the engine (own process by default via the market data client, embeddable in the service or a strategy): config `PricingConfig` (TOML, `plan()` checks it; quotes read off symbol suffixes or given), `PricingEngine` keeps `OrderBook`s from `apply_book` / `apply_trade` and emits `PriceUpdate`s from `take_updates(now)` at most once per `min_interval_ms` each (time passed in; `next_due`). Outputs: per source book a `BookQuote` (bid/ask/mid, average price of taking `depth.notional` USD from each side, value within `depth.band` of the mid, all after the venue's taker fee); per index the median of source mids and an equal- or liquidity-weighted mean without outliers (`max_deviation`; `max_weight` caps one source, the excess shared in proportion, `depth::cap_weights`; `min_sources`; books count while in sync, never dropped for being quiet: stablecoin books sit unchanged for minutes; deployed: liquidity, 40% cap, at least 3 sources), converted to `also` currencies; per contract a mark (median of index + time-averaged basis, contract mid, last trade). `fx.rs`: rates from books (USDTTWD, USDCUSDT) and pegs (USD = USDC), chained. Topic names: `quote:<venue>:<symbol>`, `index:<name>`, `mark:<name>` (`PricingEngine::topics`, `PriceUpdate::topic`) |
+| `arrakis-pricing-service` | gRPC + WebSocket done | the pricing server (own process, own port, 127.0.0.1:50061 deployed): `run_feed` from the market data service into one hub task that owns the `PricingEngine` and every topic's latest value, broadcast to subscribers (one `broadcast` of all values; each subscriber keeps its topics and last `seq` sent, `subscriber.rs`, so values queued before a snapshot are dropped; lagging -> fresh snapshots). Own schema `proto/arrakis/pricing/v1/pricing.proto` (built here with protox): `ListTopics`, `Subscribe` (snapshot, then updates `seq` + 1, every value complete); `/ws` JSON (protocol in `ws.rs` docs: snapshot/update frames whose `value` is the `PriceUpdate` serde JSON), `/healthz`, `/stats` (feed connects/disconnects, updates per topic). Next: a web dashboard on `/ws` (needs a public hostname on the tunnel) |
+| `arrakis-indicator` | started | incremental indicators (SMA, EMA, RMA, ATR, cross detector) |
+| `arrakis-engine` | core done | `Engine` (sync core), `Strategy` + `Context`, order tracking, positions, tokio `Runtime` |
+| `arrakis-strategy` | started | `inventory` registry (`StrategyFactory` + `register_strategy!`), emacross; supertrend next |
+| `arrakis-config` | done | TOML config (`deny_unknown_fields`, validated on load; secrets only via env prefix) |
+| `web/` (not a crate) | Markets + Compare + Pricing dashboards done | Pricing (`src/dashboards/pricing/`, `src/lib/pricing/`): pages under `/pricing` over the pricing service's `/ws` (`PRICING_URL`), one `PricingClient` per visit to the section (`app/pricing/layout.tsx`) that holds every index and keeps per-topic history in the browser (`History`: one point a second, an hour), since the service sends only the latest value; Index page done (cards, venue × index deviation matrix, per index charts + sources), Execution done (`execution.ts`: sweep, cost parts, impact curve, depth; `?asset=` `?side=` `?size=` in the URL, `useQueryParam`), Derivatives done (`derivatives.ts`: mark candidates, premium, basis), Spreads done (`spreads.ts`: offers, buy × sell matrix; pair history kept by the page), FX done (`fx.ts`: crosses, implied USD/USDT, par and peg grading; `useRecorder` for page-local history), Health done (`health.ts`: source rows graded, counted-over-time strips; services' `/stats` through `/api/stats/<service>`, `src/lib/stats.ts`). Compare (`src/dashboards/compare/`): one symbol across venues (best bid/ask, last, each venue's 24h ticker), books and trades in columns (reusing the Markets panels), symbols limited to those every selected venue publishes, best bid/ask across venues; a Large trades panel keeps what the Trades panels mark (large, or ICE: a possible iceberg, 3+ identical fills in one ms worth 10k in all; `classifyTrades`) from every venue. Order books mark levels worth 20k, dim those under 30 (dollar quotes) and group levels by a price step per symbol (`groupSide`, `bookGroup.ts`, shared by Compare's columns). Next.js 16 + TypeScript app of dashboards over the service's `/ws`; tabs bar from `src/dashboards/registry.ts` (one route per dashboard). `src/lib/marketdata/`: protocol types, `MarketDataClient` (one shared socket, refcounted `retain`, resubscribe on reconnect or `seq` gap, per-topic `OrderBook` / `KLineSeries` / `TradeTape` / last ticker, listeners batched per frame), React hooks over `useSyncExternalStore` (`useTopic` / `useTopics` / `useAllTopics` re-render at most once per the global refresh interval, `throttle.ts`; the setting, in `settings.ts` and remembered in localStorage, is picked in the top bar: Live / 100 ms (default) / 250 ms / 1 s; `useConnection` is not throttled; also the size unit: base size or price × size amount, toggled from the Size column header of order books and trades, `SizeUnitToggle`). WebSocket URL: `MARKETDATA_URL` read per request in the root layout (one build serves any host). Charts: lightweight-charts. Checks: `npm run typecheck`, `npm test` (vitest), `npm run build`; CI `web.yml`. `npm run perf` (`scripts/perf.mjs`, headless Chromium): long tasks per second, dropped data and screen lag at 1440×900, method and results in `web/README.md` |
+| `arrakis` (bin) | done | clap CLI: `run`, `check [--online]`, `strategies`, `pricing run <config>` (subscribes to `--server`, prints `PriceUpdate`s as JSON lines; config `deploy/pricing.toml`) / `pricing serve <config>` (`--listen`, default 127.0.0.1:50061), `marketdata serve` (config `[marketdata]`, public data, no keys) / `tail` / `topics` / `stats` (reads `/stats`; lists resynced or idle topics, `--all`, `--json`); one `with_exchange!` match builds any adapter; current-thread tokio; logs on stderr |
+
+Post-MVP: backtest, sqlx persistence of trades/orders, strategy state persistence.
+Out of scope for now: coin-M futures, notifications, metrics.
+
+## Adding an exchange
+
+One crate per exchange, `crates/arrakis-exchange-<name>`, laid out like `arrakis-exchange-max`:
+
+- `rest.rs`: signing and the exchange's error codes, on `arrakis_exchange::{HttpClient, auth}`.
+  Check `HttpResponse::transport_error()` first (429, 5xx), then parse the exchange's error body.
+- `model.rs`: wire structs only. `convert.rs`: pure functions wire <-> arrakis types, unit-tested.
+- `stream.rs`: `WsConnection` inside `reconnect_loop`; parsing in pure functions
+  (`parse_*_message(text) -> Parsed`) so it is tested without a socket.
+- Order book depth (`Subscription::Depth`): the adapter owns the exchange's sync protocol
+  (sequence ids, checksums, snapshots) as a pure state machine (see Binance `depth.rs`) and
+  emits `BookUpdate::{Snapshot, Delta, Stale}`; the engine never sees a gap. Until an adapter
+  implements it, the default `ExchangeApi::check_subscription` refuses depth at startup.
+- `lib.rs`: `<Name>Config` (market type, credentials, overridable URLs) and `impl ExchangeApi`.
+  Refuse unsupported market types and order kinds with `ExchangeError::Unsupported`, never
+  approximate them.
+- `tests/replay.rs`: bbgo's recorded HTTP exchanges (`pkg/exchange/<name>/**/testdata`, copied
+  to `tests/testdata/` with a README naming the source) served by `arrakis-testkit`; assert both
+  the parsed result and what was sent (signature headers, body).
+- `tests/live.rs`: `#[ignore]`d; public endpoints and the market stream always, private ones only
+  with `<NAME>_API_KEY`. Never places orders unless an `ARRAKIS_LIVE_*` opt-in says so.
+- Register it in the `arrakis` binary (`run` and `check`) and in the README crate table.
+
+## Commands
+
+```sh
+cargo fmt --all
+cargo clippy --all-targets
+cargo test                      # offline unit tests only
+RUSTDOCFLAGS=-D\ warnings cargo doc --workspace --no-deps
+cargo deny check                # advisories, licenses, sources (deny.toml)
+docker build -t arrakis .        # CLI image (distroless); CI builds amd64+arm64, tags publish to GHCR
+# deploy: binaries + systemd, no containers (deploy/README.md): marketdata, pricing (same binary), web; .github/workflows/deploy.yml ships main
+```
+
+## Integration tests
+
+Live exchange tests live in `crates/*/tests/live.rs`, are `#[ignore]`d, and load credentials
+with dotenvy from `$ARRAKIS_ENV_FILE` or `.env.local` at the workspace root (locally a
+gitignored symlink to `../bbgo/.env.local`).
+
+```sh
+cargo test -p arrakis-exchange-binance --test live -- --ignored --test-threads=1
+cargo test -p arrakis --test live -- --ignored   # end to end through Runtime; needs ARRAKIS_LIVE_FILLS=1
+```
+
+By default they never place an order on production (reads, `validate_order` via Binance's
+test endpoint, canceling an id that is never ours). Real orders need an explicit opt-in,
+or `BINANCE_TESTNET=true`: `ARRAKIS_LIVE_ORDERS=1` (post-only order, then cancel) and
+`ARRAKIS_LIVE_FILLS=1` (market buy ~1.2× min notional, then sell back). `ARRAKIS_LIVE_SYMBOL`
+picks the spot symbol, `ARRAKIS_LIVE_MARGIN_SYMBOL` the cross margin one (margin tests use
+`NO_SIDE_EFFECT`, never borrow). Fill tests sell back before asserting, so a failure never
+leaves a position. Never print credential values. See also `AGENTS.md`.

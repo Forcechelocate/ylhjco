@@ -1,0 +1,132 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+# Market data service config for the deployed host (see deploy/README.md).
+# Shipped inside each marketdata release, next to the binary.
+#
+# Listens on loopback only: the host's cloudflared is the one way in.
+# Public market data needs no API keys.
+
+[sessions.binance]
+exchange = "binance"
+market = "spot"
+
+[sessions.binance-futures]
+exchange = "binance"
+market = "usdt_futures"
+
+[sessions.max]
+exchange = "max"
+market = "spot"
+
+[sessions.kraken]
+exchange = "kraken"
+market = "spot"
+
+[sessions.backpack]
+exchange = "backpack"
+market = "spot"
+
+[sessions.bitfinex]
+exchange = "bitfinex"
+market = "spot"
+
+[marketdata]
+listen = "127.0.0.1:50051"
+kline_capacity = 1000
+broadcast_capacity = 1024
+trade_history = 200
+
+# Majors everywhere: BTC, ETH, XRP, SOL, and the USDC/USDT stablecoin rate.
+# Binance spot also has the majors against USDC, to compare with Backpack.
+
+[marketdata.feeds.binance]
+klines = [
+  { symbol = "BTCUSDT", interval = "1m" },
+  { symbol = "ETHUSDT", interval = "1m" },
+  { symbol = "XRPUSDT", interval = "1m" },
+  { symbol = "SOLUSDT", interval = "1m" },
+  { symbol = "USDCUSDT", interval = "1m" },
+  { symbol = "BTCUSDC", interval = "1m" },
+  { symbol = "ETHUSDC", interval = "1m" },
+  { symbol = "XRPUSDC", interval = "1m" },
+  { symbol = "SOLUSDC", interval = "1m" },
+]
+depth = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSDC", "ETHUSDC", "XRPUSDC", "SOLUSDC"]
+trades = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSDC", "ETHUSDC", "XRPUSDC", "SOLUSDC"]
+tickers = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSDC", "ETHUSDC", "XRPUSDC", "SOLUSDC"]
+
+[marketdata.feeds.binance-futures]
+klines = [
+  { symbol = "BTCUSDT", interval = "1m" },
+  { symbol = "ETHUSDT", interval = "1m" },
+  { symbol = "XRPUSDT", interval = "1m" },
+  { symbol = "SOLUSDT", interval = "1m" },
+  { symbol = "USDCUSDT", interval = "1m" },
+]
+depth = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT"]
+trades = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT"]
+tickers = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT"]
+
+# MAX: also the TWD markets and its own MAX token.
+[marketdata.feeds.max]
+klines = [
+  { symbol = "BTCUSDT", interval = "1m" },
+  { symbol = "ETHUSDT", interval = "1m" },
+  { symbol = "XRPUSDT", interval = "1m" },
+  { symbol = "SOLUSDT", interval = "1m" },
+  { symbol = "USDCUSDT", interval = "1m" },
+  { symbol = "USDTTWD", interval = "1m" },
+  { symbol = "MAXTWD", interval = "1m" },
+  { symbol = "MAXUSDT", interval = "1m" },
+]
+depth = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "USDTTWD", "MAXTWD", "MAXUSDT"]
+trades = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "USDTTWD", "MAXTWD", "MAXUSDT"]
+tickers = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "USDTTWD", "MAXTWD", "MAXUSDT"]
+
+# Kraken: the same USDT pairs as the other exchanges (for side-by-side
+# comparison), plus its deepest USD books for BTC and ETH. REST OHLC keeps
+# only the latest 720 candles.
+[marketdata.feeds.kraken]
+klines = [
+  { symbol = "BTCUSDT", interval = "1m" },
+  { symbol = "ETHUSDT", interval = "1m" },
+  { symbol = "XRPUSDT", interval = "1m" },
+  { symbol = "SOLUSDT", interval = "1m" },
+  { symbol = "USDCUSDT", interval = "1m" },
+  { symbol = "BTCUSD", interval = "1m" },
+  { symbol = "ETHUSD", interval = "1m" },
+]
+depth = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSD", "ETHUSD"]
+trades = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSD", "ETHUSD"]
+tickers = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSD", "ETHUSD"]
+
+# Backpack lists the majors against USDC only (and USDT/USDC).
+[marketdata.feeds.backpack]
+klines = [
+  { symbol = "BTCUSDC", interval = "1m" },
+  { symbol = "ETHUSDC", interval = "1m" },
+  { symbol = "XRPUSDC", interval = "1m" },
+  { symbol = "SOLUSDC", interval = "1m" },
+  { symbol = "USDTUSDC", interval = "1m" },
+]
+depth = ["BTCUSDC", "ETHUSDC", "XRPUSDC", "SOLUSDC", "USDTUSDC"]
+trades = ["BTCUSDC", "ETHUSDC", "XRPUSDC", "SOLUSDC", "USDTUSDC"]
+tickers = ["BTCUSDC", "ETHUSDC", "XRPUSDC", "SOLUSDC", "USDTUSDC"]
+
+# Bitfinex quotes the majors in both USDT (UST) and USD, and has USDT/USD
+# itself: a direct check of what USDT is worth in dollars.
+[marketdata.feeds.bitfinex]
+klines = [
+  { symbol = "BTCUSDT", interval = "1m" },
+  { symbol = "ETHUSDT", interval = "1m" },
+  { symbol = "XRPUSDT", interval = "1m" },
+  { symbol = "SOLUSDT", interval = "1m" },
+  { symbol = "USDCUSDT", interval = "1m" },
+  { symbol = "BTCUSD", interval = "1m" },
+  { symbol = "ETHUSD", interval = "1m" },
+  { symbol = "XRPUSD", interval = "1m" },
+  { symbol = "SOLUSD", interval = "1m" },
+  { symbol = "USDTUSD", interval = "1m" },
+]
+depth = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSD", "ETHUSD", "XRPUSD", "SOLUSD", "USDTUSD"]
+trades = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSD", "ETHUSD", "XRPUSD", "SOLUSD", "USDTUSD"]
+tickers = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "USDCUSDT", "BTCUSD", "ETHUSD", "XRPUSD", "SOLUSD", "USDTUSD"]

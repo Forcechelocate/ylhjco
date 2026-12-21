@@ -1,0 +1,10 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+# Build context: sources only. Never send credentials or build output.
+target
+.git
+.github
+.claude
+.env
+.env.*
+*.local.toml
+**/*.rs.bk

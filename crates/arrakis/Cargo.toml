@@ -1,0 +1,47 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+[package]
+name = "arrakis"
+description = "arrakis command line: run strategies from a TOML config, serve market data over gRPC"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arrakis-config.workspace = true
+arrakis-engine.workspace = true
+arrakis-exchange.workspace = true
+arrakis-exchange-binance.workspace = true
+arrakis-exchange-max.workspace = true
+arrakis-exchange-bybit.workspace = true
+arrakis-exchange-kucoin.workspace = true
+arrakis-exchange-okx.workspace = true
+arrakis-exchange-bitget.workspace = true
+arrakis-exchange-backpack.workspace = true
+arrakis-exchange-bitfinex.workspace = true
+arrakis-exchange-coinbase.workspace = true
+arrakis-exchange-kraken.workspace = true
+arrakis-marketdata.workspace = true
+arrakis-marketdata-proto.workspace = true
+arrakis-marketdata-service.workspace = true
+arrakis-pricing.workspace = true
+arrakis-pricing-service.workspace = true
+arrakis-strategy.workspace = true
+arrakis-types.workspace = true
+clap.workspace = true
+dotenvy.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "signal", "time", "sync"] }
+toml.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rust_decimal.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
